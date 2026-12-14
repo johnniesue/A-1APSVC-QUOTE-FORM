@@ -53,3 +53,88 @@ jobs=[];emails=[];claims=[];
 const rejected=await handler(new Request('https://example.test/quote',{method:'POST',body:JSON.stringify({...input,unexpected_field:'test'})}));
 assert.equal(rejected.status,400);assert.equal(jobs.length,0);assert.equal(emails.length,0);
 console.log('Passed: the actual handler accepted tagged and direct requests, ignored unsupported tags, labeled the job and office only, and still rejected unrelated fields. All database and email calls mocked.');
+
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const fixtureDir = fs.mkdtempSync(join(tmpdir(), 'quote-retry-fixture-'));
+const db = new DatabaseSync(join(fixtureDir, 'fixture.sqlite'));
+process.on('exit', () => fs.rmSync(fixtureDir, {recursive:true, force:true}));
+db.exec('CREATE TABLE guards (key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT); CREATE TABLE customers (email TEXT PRIMARY KEY, lead_source TEXT NOT NULL); CREATE TABLE jobs (guard_id TEXT PRIMARY KEY, customer_email TEXT REFERENCES customers(email), notes TEXT NOT NULL); CREATE TABLE mail (id INTEGER PRIMARY KEY, html TEXT NOT NULL)');
+db.prepare('INSERT INTO customers VALUES (?, ?)').run(input.email, 'Neighbor referral');
+let activeKey;
+admin.rpc = async (name, args) => {
+  if (name === 'claim_quote_form_submission') {
+    activeKey = args.p_idempotency_key_hash;
+    const original = db.prepare('SELECT fingerprint, result FROM guards WHERE key = ?').get(activeKey);
+    if (original) return {data: [{
+      outcome: original.fingerprint !== args.p_request_fingerprint ? 'conflict' : 'replay',
+      result: JSON.parse(original.result), request_reference: args.p_request_reference,
+    }]};
+    db.prepare('INSERT INTO guards VALUES (?, ?, NULL)').run(activeKey, args.p_request_fingerprint);
+    return {data: [{...claim, request_reference: args.p_request_reference}]};
+  }
+  if (name === 'prepare_quote_form_job') {
+    db.prepare('INSERT INTO jobs VALUES (?, ?, ?)').run(args.p_guard_id, args.p_email, args.p_problem_description);
+    return {data: [{job_id:'fixture-job'}]};
+  }
+  throw Error('Unexpected RPC: '+name);
+};
+admin.from = () => {
+  let updates;
+  const table = {...chain, update: (values) => {updates=values;return table;},
+    eq: () => table, gt: () => table, select: () => table, maybeSingle: async () => {
+      if (updates?.state === 'completed') db.prepare('UPDATE guards SET result = ? WHERE key = ?').run(JSON.stringify(updates.result),activeKey);
+      return {data:{id:'fixture'}};
+    }};
+  return table;
+};
+bundlerMock.fetch = async (_url, opts) => {
+  db.prepare('INSERT INTO mail (html) VALUES (?)').run(JSON.parse(opts.body).html);
+  return {ok:true};
+};
+const browserStorage = new Map();
+const seen = [];
+const replies = [];
+const event = {preventDefault(){}};
+function bootForm(search, {dropResponse=false, issue=input.problem_description}={}) {
+  const values = {name:input.full_name,phone:input.phone_number,email:input.email,address:input.address,city:input.city,state:input.state,zip:input.zip,problem_description:issue,property_type:input.property_type};
+  const fields = Object.fromEntries(Object.entries(values).map(([k,value])=>[k,{value}]));
+  const form = {...fields,querySelector:()=>({}),reset(){},addEventListener:(_n,cb)=>form.submit=cb};
+  const message = {classList:{remove(){}},scrollIntoView(){}};
+  vm.runInNewContext(front,{URLSearchParams,window:{location:{search}},crypto:{randomUUID},
+    sessionStorage:{getItem:k=>browserStorage.get(k)??null,setItem:(k,v)=>browserStorage.set(k,v),removeItem:k=>browserStorage.delete(k)},
+    document:{getElementById:id=>id==='quoteForm'?form:message,addEventListener:(_n,cb)=>cb()},
+    fetch:async (_url,opts)=>{
+      const body = JSON.parse(opts.body);
+      seen.push(body);
+      const response = await handler(new Request('https://example.test/quote',{method:'POST',headers:{'cf-connecting-ip':'192.0.2.1'},body:JSON.stringify(body)}));
+      replies.push(response.status);
+      if(dropResponse) throw Error('Simulated lost reply after the handler finished');
+      return response;
+  }});
+  return {form,message};
+}
+const initial = bootForm('?from_article='+code,{dropResponse:true});
+await initial.form.submit(event);
+assert.match(initial.message.textContent,/Network error/);
+const changed = bootForm('',{issue:'Different service details'});
+await changed.form.submit(event);
+assert.equal(replies[1],409);
+const retry = bootForm('');
+await retry.form.submit(event);
+assert.equal(seen[2].article_code,code,'original article survives an untagged retry');
+assert.equal(seen[0].idempotency_key,seen[2].idempotency_key);
+assert.deepEqual(replies,[200,409,200]);
+assert.match(retry.message.textContent,/submitted successfully/);
+assert.deepEqual(db.prepare('SELECT notes FROM jobs').all().map(x=>x.notes),[input.problem_description+'\n\nLead detail: Blog: Water Heater Maintenance']);
+const captured = db.prepare('SELECT html FROM mail ORDER BY id').all().map(x=>x.html);
+assert.equal(captured.length,2);
+assert.match(captured[0],/Blog: Water Heater Maintenance/);
+assert.doesNotMatch(captured[1],/Blog: Water Heater Maintenance/);
+assert.equal(db.prepare('SELECT lead_source FROM customers WHERE email = ?').get(input.email).lead_source,'Neighbor referral');
+assert.notEqual(browserStorage.get('a1_quote_form_idempotency_key'),seen[0].idempotency_key);
+assert.ok(!browserStorage.has('a1_quote_form_pending_article'));
+db.close();
+console.log('Passed: lost-reply browser replay, real changed-request conflict, one local saved job, original referral, and captured office/customer mail.');
