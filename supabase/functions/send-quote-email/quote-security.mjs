@@ -16,6 +16,8 @@ const ALLOWED_FIELDS = new Set([
   "problem_description",
   "website",
   "idempotency_key",
+  // Normalized separately to the single supported pilot code by the handler.
+  "article_code",
   // Accepted temporarily so a cached copy of the old frontend remains compatible.
   "issue_types",
 ]);
