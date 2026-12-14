@@ -4,10 +4,26 @@
 const ENDPOINT =
   "https://zzigzylypifjokskehkn.functions.supabase.co/send-quote-email";
 const IDEMPOTENCY_STORAGE_KEY = "a1_quote_form_idempotency_key";
+const PENDING_ARTICLE_STORAGE_KEY = "a1_quote_form_pending_article";
 
 function getQuoteArticleCode(search) {
   const values = new URLSearchParams(search).getAll("from_article");
   return values.length === 1 && values[0] === "water-heater-maintenance" ? values[0] : null;
+}
+
+// Keep the attribution from the first attempt while the same request key
+// is pending, even if this tab returns through a different link.
+function getPendingArticleCode(requestKey, search) {
+  const prefix = requestKey + ":";
+  const pending = sessionStorage.getItem(PENDING_ARTICLE_STORAGE_KEY);
+  if (pending?.startsWith(prefix)) {
+    const code = pending.slice(prefix.length);
+    return code === "water-heater-maintenance" ? code : null;
+  }
+
+  const code = getQuoteArticleCode(search);
+  sessionStorage.setItem(PENDING_ARTICLE_STORAGE_KEY, prefix + (code ?? ""));
+  return code;
 }
 
 function createIdempotencyKey() {
@@ -35,7 +51,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ? new Date(rawDate).toISOString().split("T")[0]
       : null;
 
-    const articleCode = getQuoteArticleCode(window.location.search);
+    const articleCode = getPendingArticleCode(idempotencyKey, window.location.search);
     const data = {
       full_name: form.name.value.trim(),
       phone_number: form.phone.value.trim(),
@@ -70,6 +86,7 @@ document.addEventListener("DOMContentLoaded", () => {
         responseMessage.className = "success";
         form.reset();
         sessionStorage.removeItem(IDEMPOTENCY_STORAGE_KEY);
+        sessionStorage.removeItem(PENDING_ARTICLE_STORAGE_KEY);
         idempotencyKey = createIdempotencyKey();
         sessionStorage.setItem(IDEMPOTENCY_STORAGE_KEY, idempotencyKey);
       } else {
