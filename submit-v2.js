@@ -5,6 +5,11 @@ const ENDPOINT =
   "https://zzigzylypifjokskehkn.functions.supabase.co/send-quote-email";
 const IDEMPOTENCY_STORAGE_KEY = "a1_quote_form_idempotency_key";
 
+function getQuoteArticleCode(search) {
+  const values = new URLSearchParams(search).getAll("from_article");
+  return values.length === 1 && values[0] === "water-heater-maintenance" ? values[0] : null;
+}
+
 function createIdempotencyKey() {
   return crypto.randomUUID();
 }
@@ -30,6 +35,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ? new Date(rawDate).toISOString().split("T")[0]
       : null;
 
+    const articleCode = getQuoteArticleCode(window.location.search);
     const data = {
       full_name: form.name.value.trim(),
       phone_number: form.phone.value.trim(),
@@ -43,6 +49,7 @@ document.addEventListener("DOMContentLoaded", () => {
       problem_start_date: formattedDate,
       website: form.website?.value || "",
       idempotency_key: idempotencyKey,
+      ...(articleCode ? { article_code: articleCode } : {}),
     };
 
     try {
