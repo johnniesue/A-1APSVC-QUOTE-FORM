@@ -126,6 +126,10 @@ async function sendResendEmail(
   });
 }
 
+function getArticleLeadDetail(code: unknown): string | null {
+  return code === "water-heater-maintenance" ? "Blog: Water Heater Maintenance" : null;
+}
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -143,6 +147,7 @@ serve(async (req: Request) => {
   try {
     const payload = await req.json();
     const quote = validateQuotePayload(payload);
+    const leadDetail = getArticleLeadDetail(payload.article_code);
 
     const resendApiKey = Deno.env.get("RESEND_API_KEY") ?? "";
     const rateLimitSecret = Deno.env.get("QUOTE_RATE_LIMIT_SECRET") ?? "";
@@ -173,6 +178,7 @@ serve(async (req: Request) => {
       property_type: quote.property_type,
       problem_start_date: quote.problem_start_date,
       problem_description: quote.problem_description,
+      ...(leadDetail ? { article_source: leadDetail } : {}),
     }), rateLimitSecret);
     const effectiveIdempotencyKey = quote.idempotency_key
       ?? deriveLegacyIdempotencyKey(requestFingerprint, subjectHash);
@@ -270,7 +276,9 @@ serve(async (req: Request) => {
         p_city: quote.city,
         p_state: quote.state,
         p_zip: quote.zip,
-        p_problem_description: quote.problem_description,
+        p_problem_description: leadDetail
+          ? `${quote.problem_description}\n\nLead detail: ${leadDetail}`
+          : quote.problem_description,
       },
     );
     if (jobError || !(Array.isArray(jobRows) ? jobRows[0] : jobRows)) {
@@ -300,6 +308,7 @@ serve(async (req: Request) => {
       <p><strong>Address:</strong> ${escapedAddress}</p>
       <p><strong>Property Type:</strong> ${escaped.propertyType}</p>
       <p><strong>Problem Start Date:</strong> ${escaped.startDate}</p>
+      ${leadDetail ? `<p><strong>Lead detail:</strong> ${escapeHtml(leadDetail)}</p>` : ""}
       <p style="margin-top:12px;"><strong>Description:</strong><br/>${escaped.description}</p>
     `.trim();
 
