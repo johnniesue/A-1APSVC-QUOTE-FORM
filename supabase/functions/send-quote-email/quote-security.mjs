@@ -284,3 +284,21 @@ export function genericErrorBody(reference) {
     reference,
   };
 }
+
+
+// Only narrow solicitation combinations are held; addresses, links, and vendor
+// names by themselves do not say whether the sender needs plumbing.
+export function classifyQuoteSolicitation(quote, configuredDomains = "") {
+  const domain = quote.email.split("@").at(-1).toLowerCase();
+  const allowed = configuredDomains.split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u.test(item));
+  if (allowed.includes(domain)) return "configured_advertiser_domain";
+
+  const body = quote.problem_description.normalize("NFKC").replace(/\s+/gu, " ");
+  const removal = /\b(?:we (?:can |help(?: you)? )?(?:remove|delete|take down)|we(?:'ve| have) removed)\b.{0,65}\b(?:reviews?|them)\b/iu.test(body);
+  const reputation = /\b(?:google (?:business profile|reviews?)|negative reviews?|bad reviews?)\b/iu.test(body);
+  const pitch = /\b(?:book (?:a |your )?(?:call|demo)|schedule (?:a |your )?(?:call|demo)|grab a time to chat|clients? this month|customers? this month|unsubscribe|pricing (?:page|options))\b/iu.test(body);
+  if (removal && reputation && pitch) return "review_removal_sales_pitch";
+  return null;
+}
