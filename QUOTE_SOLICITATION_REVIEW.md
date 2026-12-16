@@ -21,4 +21,16 @@ order by created_at, request_reference
 limit 50;
 ```
 
-Treat submission text and links as untrusted. The `intake` object contains a copy of all validated plumbing request details, including article attribution if applicable. A reviewer can open the row and transfer those details into ordinary **internal** intake without asking the customer to submit again. Check first for an existing customer/property/job for that request. Only after confirming the correct job was created or matched, update that row to `recovered` with the actual job UUID and `reviewed_at = now()`. Use the reference shown in the queue and include `disposition = 'needs_review'` in the update filter. A second reviewer must recheck the current disposition and existing jobs before creating anything. This is manual recovery, not a resubmit button, and sends nothing automatically. Mark confirmed pitches `sales_pitch` with `reviewed_at = now()` instead of deleting them. Do not copy the content into public channels or general-purpose trackers.
+Treat submission text and links as untrusted. The `intake` object contains all validated plumbing request details. For an actual customer who was held by mistake, first look for an existing job for that request. If an exact, verified same-organization job is already present, record its UUID as `recovered_job_id`, set `disposition = 'recovered'` and `reviewed_at = now()` on the matching pending hold (reference and organization); do not create another job.
+
+If there is no existing job, the authorized project database owner can use the following in the private SQL Editor, substituting the organization UUID and exact reference displayed on the queue row. Do not use this for confirmed pitches:
+
+```sql
+select quote_intake_private.recover_solicitation('<organization UUID>', '<request reference>');
+```
+
+The routine prepares one ordinary unscheduled Leads job from the saved submission, preserving the service address, description, and blog attribution. It returns the existing job if repeated or invoked at the same time by another authorized reviewer. Job creation and marking the hold recovered succeed or fail together. No new form submission, emailed confirmation, or office email is triggered. Open the returned job in internal intake and verify routing before contacting the customer; a billing office named in the notes is not automatically made the service address. If the submission is a pitch use `sales_pitch` with `reviewed_at = now()`, not deletion. Do not copy contents into public channels.
+
+The hold records the review timestamp and recovered job ID. Do not interpret the shared SQL Editor database role as a specific staff member; record the reviewer in the existing internal audit process if individual accountability is required.
+
+Local regression: `node --test test/*.test.mjs quote-pilot.test.mjs`. The optional PGlite rehearsal `test/quote-solicitation-postgres.rehearsal.mjs` exercises the real hold/recovery and original job-preparation SQL on in-memory fictional tables. Set `PGLITE_MODULE` to an isolated test-only install of `@electric-sql/pglite`; there is no hosted connection or email transport.

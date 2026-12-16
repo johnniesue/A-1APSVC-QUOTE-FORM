@@ -90,12 +90,22 @@ test("actual handler stores one hold and returns the same result on retry withou
   assert.equal(fx.holds[0].p_intake.idempotency_key,undefined);
 });
 
-test("genuine linked photos, out-of-area contacts, and tagged quotes proceed normally",async () => {
-  const fx=setup();
-  const response=await fx.submit({...intake, email:"property.manager@example.test"});
-  assert.equal(response.status,200);
-  assert.equal(fx.jobs.length,1); assert.equal(fx.mail.length,2); assert.equal(fx.holds.length,0);
-  assert.match(fx.jobs[0].p_problem_description,/Lead detail: Blog: Water Heater Maintenance/);
+test("Allen homeowner with a water-heater product/photo link and local rental with out-of-state billing proceed",async () => {
+  const candidates = [
+    {...intake, city:"Allen", zip:"75002",
+      problem_description:"Our water heater is leaking. Product label and installation photo: https://example.test/heater"},
+    {...intake, city:"Plano", zip:"75024", email:"property.manager@example.test",
+      problem_description:"The rental in Plano has no hot water. The owner billing office is in Oregon; please use the Plano service address."},
+  ];
+  for (const input of candidates) {
+    const fx = setup();
+    const response = await fx.submit(input);
+    assert.equal(response.status, 200);
+    assert.equal(fx.jobs.length, 1); assert.equal(fx.mail.length, 2); assert.equal(fx.holds.length, 0);
+    assert.equal(fx.jobs[0].p_city, input.city);
+    assert.equal(fx.jobs[0].p_email, input.email);
+    assert.equal(fx.jobs[0].p_problem_description, input.problem_description + "\n\nLead detail: Blog: Water Heater Maintenance");
+  }
 });
 
 test("failed hold is not lost or turned into a job or email",async () => {

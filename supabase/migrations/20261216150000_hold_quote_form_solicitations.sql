@@ -78,4 +78,67 @@ revoke all on function public.hold_quote_form_submission(uuid, uuid, uuid, text,
 grant execute on function public.hold_quote_form_submission(uuid, uuid, uuid, text, jsonb)
   to service_role;
 
+-- Project database owners only. No browser or service-role recovery entry point.
+-- A row lock serializes repeated/concurrent office decisions. The original
+-- public submit stays completed; the new guard is used only to prepare intake.
+create function quote_intake_private.recover_solicitation(
+  p_organization_id uuid, p_request_reference text
+) returns uuid
+language plpgsql security invoker set search_path = ''
+as $$
+declare
+  v_hold quote_intake_private.solicitation_review%rowtype;
+  v_guard uuid;
+  v_lease uuid := gen_random_uuid();
+  v_key text := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
+  v_intake jsonb;
+  v_name text[];
+  v_notes text;
+  v_job uuid;
+begin
+  select * into strict v_hold
+  from quote_intake_private.solicitation_review
+  where organization_id = p_organization_id and request_reference = p_request_reference
+  for update;
+
+  if v_hold.disposition = 'recovered' then
+    return v_hold.recovered_job_id;
+  elsif v_hold.disposition <> 'needs_review' then
+    raise exception 'Hold is not awaiting review' using errcode = '55000';
+  end if;
+
+  v_intake := v_hold.intake;
+  v_name := regexp_split_to_array(v_intake->>'full_name', '[[:space:]]+');
+  v_notes := v_intake->>'problem_description'
+    || coalesce(E'\n\nLead detail: ' || (v_intake->>'lead_detail'), '')
+    || coalesce(E'\nProperty type: ' || (v_intake->>'property_type'), '')
+    || coalesce(E'\nProblem start date: ' || (v_intake->>'problem_start_date'), '');
+
+  insert into public.quote_form_submission_guards
+    (organization_id, idempotency_key_hash, request_fingerprint, request_reference, lease_token)
+  values (p_organization_id, v_key, v_hold.request_fingerprint, p_request_reference, v_lease)
+  returning id into v_guard;
+
+  select result.job_id into strict v_job
+  from public.prepare_quote_form_job(
+    v_guard, p_organization_id, v_lease, v_name[1],
+    coalesce(array_to_string(v_name[2:cardinality(v_name)], ' '), ''),
+    v_intake->>'email', v_intake->>'phone_number', v_intake->>'address',
+    v_intake->>'city', v_intake->>'state', v_intake->>'zip', v_notes
+  ) as result;
+
+  update public.quote_form_submission_guards
+  set state = 'completed', updated_at = clock_timestamp()
+  where id = v_guard;
+
+  update quote_intake_private.solicitation_review
+  set disposition = 'recovered', reviewed_at = clock_timestamp(), recovered_job_id = v_job
+  where organization_id = p_organization_id and request_reference = p_request_reference;
+
+  return v_job;
+end;
+$$;
+revoke all on function quote_intake_private.recover_solicitation(uuid, text)
+  from public, anon, authenticated, service_role;
+
 commit;
