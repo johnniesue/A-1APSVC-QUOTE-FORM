@@ -22,7 +22,7 @@ const read=(p)=>fs.readFileSync(new URL("../supabase/migrations/"+p,import.meta.
 const old=read("20260904183807_secure_public_quote_submissions.sql");
 await db.exec(old.slice(old.indexOf("create table if not exists public.quote_form_submission_guards"),old.indexOf("create index if not exists quote_form_rate_limits_expires_at_idx")));
 await db.exec(old.slice(old.indexOf("create or replace function public.prepare_quote_form_job"),old.indexOf("create or replace function public.cleanup_quote_form_security_records")));
-await db.exec(read("20261216150000_hold_quote_form_solicitations.sql"));
+await db.exec(read("20261216152354_hold_quote_form_solicitations.sql"));
 
 const ORG="11111111-1111-4111-8111-111111111111";
 const ALT="11111111-1111-4111-8111-111111111110";
