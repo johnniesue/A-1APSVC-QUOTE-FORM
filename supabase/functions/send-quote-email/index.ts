@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 import {
   canSafelyRetryEmail,
+  classifyQuoteSolicitation,
   createResendIdempotencyKeys,
   createSafeReference,
   deriveLegacyIdempotencyKey,
@@ -256,6 +257,36 @@ serve(async (req: Request) => {
     const ownedLeaseToken: string = claim.lease_token;
     guardId = ownedGuardId;
     leaseToken = ownedLeaseToken;
+
+    const holdReason = Deno.env.get("QUOTE_SOLICITATION_REVIEW_ENABLED") === "true"
+      ? classifyQuoteSolicitation(quote, Deno.env.get("QUOTE_SOLICITATION_ADVERTISER_DOMAINS") ?? "")
+      : null;
+    // If an older deployment started this job or either email already, use its
+    // original retry path rather than misclassifying a partially processed quote.
+    if (holdReason && !claim.job_id && !claim.office_email_attempted_at &&
+        !claim.customer_email_attempted_at) {
+      const { data: held, error } = await admin.rpc("hold_quote_form_submission", {
+        p_organization_id: ORGANIZATION_ID,
+        p_guard_id: ownedGuardId,
+        p_lease_token: ownedLeaseToken,
+        p_reason: holdReason,
+        p_intake: {
+          full_name: quote.full_name,
+          email: quote.email,
+          phone_number: quote.phone_number,
+          address: quote.address,
+          city: quote.city,
+          state: quote.state,
+          zip: quote.zip,
+          property_type: quote.property_type,
+          problem_start_date: quote.problem_start_date,
+          problem_description: quote.problem_description,
+          ...(leadDetail ? { lead_detail: leadDetail } : {}),
+        },
+      });
+      if (error || !held) throw new Error("Unable to save submission for private review");
+      return jsonResponse(held, 200);
+    }
 
     const nameParts = quote.full_name.split(/\s+/u);
     const firstName = nameParts.shift() ?? "";
